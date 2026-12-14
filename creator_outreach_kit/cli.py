@@ -9,7 +9,10 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .core import clean_creators, load_creators, to_markdown
+from pathlib import Path
+
+from .core import EXPORT_HEADERS, clean_creators, export_rows, load_creators, to_markdown
+from .xlsx_io import write_xlsx
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -17,21 +20,32 @@ def main(argv: list[str] | None = None) -> int:
         prog="creator-outreach-kit",
         description="清洗、去重、评分达人名单，生成建联清单和话术。",
     )
-    parser.add_argument("csv", help="达人名单 CSV（表头中英文均可）")
+    parser.add_argument("input", help="达人名单 CSV 或 Excel .xlsx（表头中英文均可）")
     parser.add_argument("--brand", default="", help="品牌名（生成话术时用）")
     parser.add_argument("--product", default="", help="产品名（生成话术时用）")
     parser.add_argument("--top", type=int, default=0, help="只保留评分前 N 位")
-    parser.add_argument("-o", "--output", default="", help="输出 Markdown 文件，不填则打印")
+    parser.add_argument(
+        "-o", "--output", default="",
+        help="输出文件：.xlsx 导出 Excel，.md 导出 Markdown，不填则打印 Markdown",
+    )
     args = parser.parse_args(argv)
 
     try:
-        creators = clean_creators(load_creators(args.csv))
+        creators = clean_creators(load_creators(args.input))
     except (OSError, ValueError) as exc:
         print(f"读取失败：{exc}", file=sys.stderr)
         return 1
     if args.top > 0:
         creators = creators[: args.top]
 
+    if args.output and Path(args.output).suffix.lower() == ".xlsx":
+        write_xlsx(
+            args.output,
+            EXPORT_HEADERS,
+            export_rows(creators, brand=args.brand, product=args.product),
+        )
+        print(f"已生成 {args.output}，共 {len(creators)} 位达人。")
+        return 0
     text = to_markdown(creators, brand=args.brand, product=args.product)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as fh:

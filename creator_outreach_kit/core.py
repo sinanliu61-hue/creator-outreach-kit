@@ -78,39 +78,70 @@ def _field_map(fieldnames: Iterable[str]) -> dict[str, str]:
     return mapping
 
 
+def creators_from_rows(rows: list[dict[str, str]]) -> list[Creator]:
+    """Build creators from row dicts keyed by the original headers."""
+    if not rows:
+        return []
+    mapping = _field_map(rows[0].keys())
+    if "name" not in mapping:
+        raise ValueError("表里找不到达人昵称列（name / 达人昵称），请检查表头。")
+    creators = []
+    for row in rows:
+        def get(field_name: str) -> str:
+            header = mapping.get(field_name)
+            return (row.get(header) or "").strip() if header else ""
+
+        name = get("name")
+        if not name:
+            continue
+        creators.append(
+            Creator(
+                name=name,
+                platform=get("platform"),
+                handle=get("handle"),
+                followers=parse_number(get("followers")),
+                avg_views=parse_number(get("avg_views")),
+                engagement_rate=parse_number(get("engagement_rate")),
+                category=get("category"),
+                contact=get("contact"),
+            )
+        )
+    return creators
+
+
 def load_creators(path: str | Path) -> list[Creator]:
-    """Load creators from a CSV file (UTF-8, with or without BOM)."""
+    """Load creators from a CSV (UTF-8, BOM ok) or Excel .xlsx file."""
+    path = Path(path)
+    if path.suffix.lower() == ".xlsx":
+        from .xlsx_io import read_xlsx_rows
+
+        return creators_from_rows(read_xlsx_rows(path))
     with open(path, newline="", encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh)
         if not reader.fieldnames:
             return []
-        mapping = _field_map(reader.fieldnames)
-        if "name" not in mapping:
-            raise ValueError(
-                "CSV 里找不到达人昵称列（name / 达人昵称），请检查表头。"
-            )
-        creators = []
-        for row in reader:
-            def get(field_name: str) -> str:
-                header = mapping.get(field_name)
-                return (row.get(header) or "").strip() if header else ""
+        return creators_from_rows(list(reader))
 
-            name = get("name")
-            if not name:
-                continue
-            creators.append(
-                Creator(
-                    name=name,
-                    platform=get("platform"),
-                    handle=get("handle"),
-                    followers=parse_number(get("followers")),
-                    avg_views=parse_number(get("avg_views")),
-                    engagement_rate=parse_number(get("engagement_rate")),
-                    category=get("category"),
-                    contact=get("contact"),
-                )
-            )
-    return creators
+
+EXPORT_HEADERS = [
+    "排名", "达人昵称", "平台", "账号", "类目",
+    "粉丝数", "平均播放", "互动率(%)", "评分", "联系方式", "建联话术",
+]
+
+
+def export_rows(
+    creators: list[Creator], brand: str = "", product: str = ""
+) -> list[list]:
+    """Rows for Excel export, in EXPORT_HEADERS order."""
+    rows = []
+    for i, c in enumerate(creators, 1):
+        message = outreach_message(c, brand, product) if brand and product else ""
+        rows.append([
+            i, c.name, c.platform, c.handle, c.category,
+            int(c.followers), int(c.avg_views), c.engagement_rate,
+            c.score, c.contact, message,
+        ])
+    return rows
 
 
 def score_creator(creator: Creator) -> float:

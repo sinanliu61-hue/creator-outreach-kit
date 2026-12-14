@@ -9,6 +9,8 @@
 - **透明评分（0–100）**：粉丝量 40 分 + 平均播放 40 分 + 互动率 20 分，
   对数刻度，小达人播放好也能排前面——适合纯佣测品选人
 - **生成建联清单和话术**：Markdown 表格 + 每位达人一条可改的建联话术
+- **Excel 导入导出**：直接读 .xlsx 名单，也能导出 .xlsx 清单
+  （排名、评分、话术都在表里，表头冻结带筛选），仍然零依赖
 
 A zero-dependency Python CLI that cleans, de-duplicates and scores
 creator (KOL/KOC) lists from CSV and generates an outreach sheet
@@ -31,7 +33,8 @@ python -m creator_outreach_kit examples/sample_creators.csv \
 
 ## 用自己的名单
 
-CSV 至少要有达人昵称列，其他列有则填、没有留空即可：
+名单可以是 CSV，也可以直接是 Excel（.xlsx）。至少要有达人昵称列，
+其他列有则填、没有留空即可：
 
 ```csv
 达人昵称,平台,账号,粉丝数,平均播放,互动率,类目,联系方式
@@ -41,9 +44,15 @@ CSV 至少要有达人昵称列，其他列有则填、没有留空即可：
 常用参数：
 
 ```bash
-python -m creator_outreach_kit 我的达人名单.csv \
+# Excel 名单进、Excel 清单出
+python -m creator_outreach_kit 我的达人名单.xlsx \
   --brand 品牌名 --product 产品名 \
   --top 30 \
+  -o 建联清单.xlsx
+
+# 也可以导出 Markdown
+python -m creator_outreach_kit 我的达人名单.csv \
+  --brand 品牌名 --product 产品名 \
   -o 建联清单.md
 ```
 
@@ -66,7 +75,7 @@ python -m unittest discover -s tests
 
 ## 路线图
 
-- [ ] 导出 Excel（.xlsx）
+- [x] Excel 导入导出（.xlsx）
 - [ ] 按类目 / 平台筛选和分组
 - [ ] 寄样与履约状态跟踪（已寄样 / 已发布 / 已出单）
 - [ ] 佣金与 GMV 回填，算每位达人的实际产出
