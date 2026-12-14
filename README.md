@@ -11,6 +11,8 @@
 - **生成建联清单和话术**：Markdown 表格 + 每位达人一条可改的建联话术
 - **Excel 导入导出**：直接读 .xlsx 名单，也能导出 .xlsx 清单
   （排名、评分、话术都在表里，表头冻结带筛选），仍然零依赖
+- **多表合并、不丢列**：工作簿里按产品线分的多张名单表会合并
+  去重，优先级、来源、销量区间、备注等原有列原样保留到导出表
 
 A zero-dependency Python CLI that cleans, de-duplicates and scores
 creator (KOL/KOC) lists from CSV and generates an outreach sheet

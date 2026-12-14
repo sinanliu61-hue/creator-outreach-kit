@@ -35,20 +35,7 @@ def _column_letter(index: int) -> str:
     return letters
 
 
-def read_xlsx_rows(path: str | Path) -> list[dict[str, str]]:
-    """Read the first sheet of an .xlsx file as a list of row dicts."""
-    with zipfile.ZipFile(path) as zf:
-        names = zf.namelist()
-        shared: list[str] = []
-        if "xl/sharedStrings.xml" in names:
-            root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
-            for si in root.findall("m:si", _NS):
-                shared.append("".join(t.text or "" for t in si.iter(f"{{{_NS['m']}}}t")))
-        sheets = sorted(n for n in names if re.match(r"xl/worksheets/sheet\d+\.xml$", n))
-        if not sheets:
-            raise ValueError("这个 Excel 文件里找不到工作表。")
-        root = ET.fromstring(zf.read(sheets[0]))
-
+def _parse_sheet(root, shared: list[str]) -> list[list[str]]:
     table: list[list[str]] = []
     for row in root.iter(f"{{{_NS['m']}}}row"):
         cells: list[str] = []
@@ -70,6 +57,10 @@ def read_xlsx_rows(path: str | Path) -> list[dict[str, str]]:
         if any(cells):
             table.append(cells)
 
+    return table
+
+
+def _table_to_rows(table: list[list[str]]) -> list[dict[str, str]]:
     if not table:
         return []
     headers = table[0]
@@ -77,6 +68,52 @@ def read_xlsx_rows(path: str | Path) -> list[dict[str, str]]:
         {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers)) if headers[i]}
         for row in table[1:]
     ]
+
+
+def read_xlsx_sheets(path: str | Path) -> dict[str, list[dict[str, str]]]:
+    """Read every sheet of an .xlsx file: {sheet name: row dicts}."""
+    rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    with zipfile.ZipFile(path) as zf:
+        names = zf.namelist()
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in names:
+            root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in root.findall("m:si", _NS):
+                shared.append("".join(t.text or "" for t in si.iter(f"{{{_NS['m']}}}t")))
+        targets: dict[str, str] = {}
+        if "xl/_rels/workbook.xml.rels" in names:
+            rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            for rel in rels.findall(f"{{{rel_ns}}}Relationship"):
+                target = rel.get("Target", "").lstrip("/")
+                if not target.startswith("xl/"):
+                    target = "xl/" + target
+                targets[rel.get("Id", "")] = target
+        sheets: dict[str, list[dict[str, str]]] = {}
+        if "xl/workbook.xml" in names:
+            workbook = ET.fromstring(zf.read("xl/workbook.xml"))
+            for sheet in workbook.iter(f"{{{_NS['m']}}}sheet"):
+                name = sheet.get("name", "Sheet")
+                target = targets.get(sheet.get(f"{{{r_ns}}}id", ""), "")
+                if target in names:
+                    sheets[name] = _table_to_rows(
+                        _parse_sheet(ET.fromstring(zf.read(target)), shared)
+                    )
+        if not sheets:
+            files = sorted(n for n in names if re.match(r"xl/worksheets/sheet\d+\.xml$", n))
+            if not files:
+                raise ValueError("这个 Excel 文件里找不到工作表。")
+            for i, f in enumerate(files, 1):
+                sheets[f"Sheet{i}"] = _table_to_rows(
+                    _parse_sheet(ET.fromstring(zf.read(f)), shared)
+                )
+    return sheets
+
+
+def read_xlsx_rows(path: str | Path) -> list[dict[str, str]]:
+    """Read the first sheet of an .xlsx file as a list of row dicts."""
+    sheets = read_xlsx_sheets(path)
+    return next(iter(sheets.values())) if sheets else []
 
 
 def _cell_xml(row_idx: int, col_idx: int, value) -> str:
@@ -88,8 +125,7 @@ def _cell_xml(row_idx: int, col_idx: int, value) -> str:
     return f'<c r="{ref}" t="inlineStr"{style}><is><t xml:space="preserve">{text}</t></is></c>'
 
 
-def write_xlsx(path: str | Path, headers: list[str], rows: list[list], sheet_name: str = "达人清单") -> None:
-    """Write a flat table to .xlsx with a bold frozen header and autofilter."""
+def _sheet_xml(headers: list[str], rows: list[list]) -> str:
     all_rows = [headers, *rows]
     widths = []
     for col in range(len(headers)):
@@ -104,7 +140,7 @@ def write_xlsx(path: str | Path, headers: list[str], rows: list[list], sheet_nam
         for r, row in enumerate(all_rows)
     )
     last_ref = f"{_column_letter(len(headers) - 1)}{len(all_rows)}"
-    sheet_xml = (
+    return (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         f"<cols>{cols_xml}</cols>"
@@ -115,11 +151,22 @@ def write_xlsx(path: str | Path, headers: list[str], rows: list[list], sheet_nam
         f'<autoFilter ref="A1:{last_ref}"/>'
         "</worksheet>"
     )
+
+
+def write_workbook(path: str | Path, sheets: dict[str, tuple[list[str], list[list]]]) -> None:
+    """Write one or more flat tables to .xlsx (bold frozen header, autofilter)."""
+    if not sheets:
+        raise ValueError("至少需要一个工作表。")
+    sheet_names = list(sheets)
+    sheets_xml = "".join(
+        f'<sheet name="{escape(name[:31])}" sheetId="{i}" r:id="rId{i}"/>'
+        for i, name in enumerate(sheet_names, 1)
+    )
     workbook_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-        f'<sheets><sheet name="{escape(sheet_name)}" sheetId="1" r:id="rId1"/></sheets>'
+        f"<sheets>{sheets_xml}</sheets>"
         "</workbook>"
     )
     styles_xml = (
@@ -136,14 +183,19 @@ def write_xlsx(path: str | Path, headers: list[str], rows: list[list], sheet_nam
         '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
         "</styleSheet>"
     )
+    sheet_overrides = "".join(
+        f'<Override PartName="/xl/worksheets/sheet{i}.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        for i in range(1, len(sheet_names) + 1)
+    )
     content_types = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
         '<Default Extension="xml" ContentType="application/xml"/>'
         '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        + sheet_overrides
+        + '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
         "</Types>"
     )
     rels = (
@@ -152,11 +204,15 @@ def write_xlsx(path: str | Path, headers: list[str], rows: list[list], sheet_nam
         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
         "</Relationships>"
     )
+    sheet_rels = "".join(
+        f'<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>'
+        for i in range(1, len(sheet_names) + 1)
+    )
     workbook_rels = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        + sheet_rels
+        + f'<Relationship Id="rId{len(sheet_names) + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
         "</Relationships>"
     )
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -164,5 +220,12 @@ def write_xlsx(path: str | Path, headers: list[str], rows: list[list], sheet_nam
         zf.writestr("_rels/.rels", rels)
         zf.writestr("xl/workbook.xml", workbook_xml)
         zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
-        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+        for i, name in enumerate(sheet_names, 1):
+            headers, rows = sheets[name]
+            zf.writestr(f"xl/worksheets/sheet{i}.xml", _sheet_xml(headers, rows))
         zf.writestr("xl/styles.xml", styles_xml)
+
+
+def write_xlsx(path: str | Path, headers: list[str], rows: list[list], sheet_name: str = "达人清单") -> None:
+    """Write a single flat table to .xlsx."""
+    write_workbook(path, {sheet_name: (headers, rows)})

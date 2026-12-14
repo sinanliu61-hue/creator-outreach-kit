@@ -16,7 +16,7 @@ from typing import Iterable
 
 # Canonical field -> accepted column names (English and Chinese).
 ALIASES: dict[str, tuple[str, ...]] = {
-    "name": ("name", "creator", "nickname", "达人昵称", "昵称", "达人名称", "名称"),
+    "name": ("name", "creator", "nickname", "达人昵称", "昵称", "达人名称", "名称", "达人"),
     "platform": ("platform", "平台"),
     "handle": ("handle", "account", "账号", "达人账号", "主页"),
     "followers": ("followers", "fans", "粉丝数", "粉丝量", "粉丝"),
@@ -38,6 +38,9 @@ class Creator:
     category: str = ""
     contact: str = ""
     score: float = field(default=0.0)
+    # Any other columns from the source table (优先级、来源、备注、销量区间…),
+    # preserved verbatim so a curated list loses nothing in processing.
+    extra: dict[str, str] = field(default_factory=dict)
 
     @property
     def key(self) -> str:
@@ -94,6 +97,14 @@ def creators_from_rows(rows: list[dict[str, str]]) -> list[Creator]:
         name = get("name")
         if not name:
             continue
+        mapped_headers = set(mapping.values())
+        # Keep every unmapped column, even when empty in this row, so
+        # working columns like 建联状态 survive into the export.
+        extra = {
+            header: (value or "").strip()
+            for header, value in row.items()
+            if header not in mapped_headers
+        }
         creators.append(
             Creator(
                 name=name,
@@ -104,6 +115,7 @@ def creators_from_rows(rows: list[dict[str, str]]) -> list[Creator]:
                 engagement_rate=parse_number(get("engagement_rate")),
                 category=get("category"),
                 contact=get("contact"),
+                extra=extra,
             )
         )
     return creators
@@ -113,9 +125,18 @@ def load_creators(path: str | Path) -> list[Creator]:
     """Load creators from a CSV (UTF-8, BOM ok) or Excel .xlsx file."""
     path = Path(path)
     if path.suffix.lower() == ".xlsx":
-        from .xlsx_io import read_xlsx_rows
+        from .xlsx_io import read_xlsx_sheets
 
-        return creators_from_rows(read_xlsx_rows(path))
+        creators: list[Creator] = []
+        for sheet_name, rows in read_xlsx_sheets(path).items():
+            if not rows or "name" not in _field_map(rows[0].keys()):
+                continue  # 说明/口径这类非名单表跳过
+            for creator in creators_from_rows(rows):
+                creator.extra.setdefault("来源表", sheet_name)
+                creators.append(creator)
+        if not creators:
+            raise ValueError("这个 Excel 里找不到达人名单表（需要达人昵称/达人列）。")
+        return creators
     with open(path, newline="", encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh)
         if not reader.fieldnames:
@@ -129,10 +150,21 @@ EXPORT_HEADERS = [
 ]
 
 
+def export_headers(creators: list[Creator]) -> list[str]:
+    """Base export headers plus any preserved source columns, in order seen."""
+    headers = list(EXPORT_HEADERS)
+    for creator in creators:
+        for key in creator.extra:
+            if key not in headers:
+                headers.append(key)
+    return headers
+
+
 def export_rows(
     creators: list[Creator], brand: str = "", product: str = ""
 ) -> list[list]:
-    """Rows for Excel export, in EXPORT_HEADERS order."""
+    """Rows for Excel export, in export_headers(creators) order."""
+    extra_keys = export_headers(creators)[len(EXPORT_HEADERS):]
     rows = []
     for i, c in enumerate(creators, 1):
         message = outreach_message(c, brand, product) if brand and product else ""
@@ -140,6 +172,7 @@ def export_rows(
             i, c.name, c.platform, c.handle, c.category,
             int(c.followers), int(c.avg_views), c.engagement_rate,
             c.score, c.contact, message,
+            *[c.extra.get(key, "") for key in extra_keys],
         ])
     return rows
 
@@ -157,14 +190,32 @@ def score_creator(creator: Creator) -> float:
     return round(reach + playback + engagement, 1)
 
 
+def _merge_extra(target: Creator, source: Creator) -> None:
+    """Fold source's preserved columns into target, keeping distinct values."""
+    for key, value in source.extra.items():
+        if not value:
+            target.extra.setdefault(key, "")
+            continue
+        current = target.extra.get(key, "")
+        if not current:
+            target.extra[key] = value
+        elif value not in current.split(" / "):
+            target.extra[key] = f"{current} / {value}"
+
+
 def clean_creators(creators: Iterable[Creator]) -> list[Creator]:
     """De-duplicate (keeping the record with most data) and rank by score."""
     best: dict[str, Creator] = {}
     for creator in creators:
         creator.score = score_creator(creator)
         existing = best.get(creator.key)
-        if existing is None or _completeness(creator) > _completeness(existing):
+        if existing is None:
             best[creator.key] = creator
+        elif _completeness(creator) > _completeness(existing):
+            _merge_extra(creator, existing)
+            best[creator.key] = creator
+        else:
+            _merge_extra(existing, creator)
     return sorted(best.values(), key=lambda c: c.score, reverse=True)
 
 

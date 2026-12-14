@@ -11,7 +11,7 @@ import sys
 
 from pathlib import Path
 
-from .core import EXPORT_HEADERS, clean_creators, export_rows, load_creators, to_markdown
+from .core import clean_creators, export_headers, export_rows, load_creators, to_markdown
 from .xlsx_io import write_xlsx
 
 
@@ -24,6 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--brand", default="", help="品牌名（生成话术时用）")
     parser.add_argument("--product", default="", help="产品名（生成话术时用）")
     parser.add_argument("--top", type=int, default=0, help="只保留评分前 N 位")
+    parser.add_argument("--platform", default="", help="名单没写平台时默认填的平台，如 抖音")
     parser.add_argument(
         "-o", "--output", default="",
         help="输出文件：.xlsx 导出 Excel，.md 导出 Markdown，不填则打印 Markdown",
@@ -31,7 +32,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        creators = clean_creators(load_creators(args.input))
+        loaded = load_creators(args.input)
+        if args.platform:
+            for creator in loaded:
+                creator.platform = creator.platform or args.platform
+        creators = clean_creators(loaded)
     except (OSError, ValueError) as exc:
         print(f"读取失败：{exc}", file=sys.stderr)
         return 1
@@ -41,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.output and Path(args.output).suffix.lower() == ".xlsx":
         write_xlsx(
             args.output,
-            EXPORT_HEADERS,
+            export_headers(creators),
             export_rows(creators, brand=args.brand, product=args.product),
         )
         print(f"已生成 {args.output}，共 {len(creators)} 位达人。")

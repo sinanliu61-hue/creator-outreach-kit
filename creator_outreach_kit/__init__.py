@@ -3,4 +3,4 @@
 from .core import Creator, clean_creators, load_creators, score_creator
 
 __all__ = ["Creator", "clean_creators", "load_creators", "score_creator"]
-__version__ = "0.2.0"
+__version__ = "0.3.0"
